@@ -19,8 +19,8 @@ import type {
   SolutionEdits,
   SolutionPackage,
 } from '../types'
-import { outputFileName } from '../lib/package'
-import { Badge, Button, Modal, ScoreRing, StatusIcon } from './ui'
+import { editedEnvironmentValues, outputFileName } from '../lib/package'
+import { Badge, Button, CopyButton, Modal, ScoreRing, StatusIcon } from './ui'
 import { formatBytes } from '../lib/format'
 
 export function ReviewDialog({
@@ -59,7 +59,9 @@ export function ReviewDialog({
   const fileName = outputFileName(pkg, edits)
   const managedChanged = edits.managed !== pkg.solution.managed
   const depsRemoved = edits.removeMissingDependencies && pkg.solution.missingDependencies.length > 0
-  const envCount = Object.keys(edits.envVarValues).length
+  const envValues = editedEnvironmentValues(pkg, edits)
+  const envCount = envValues.length
+  const envValuesText = envValues.map((value) => `${value.SchemaName}=${value.Value}`).join('\n')
 
   return (
     <Modal
@@ -216,13 +218,31 @@ export function ReviewDialog({
       ) : null}
 
       {envCount > 0 ? (
-        <div className="notice notice-info review-notice">
+        <div className="notice notice-info review-notice review-env-notice">
           <Info size={19} />
           <div>
             <strong>
-              {envCount} environment value{envCount === 1 ? '' : 's'} will be written to customizations.xml or the environment variable value files.
+              {envCount} environment value{envCount === 1 ? '' : 's'} will be written into the rebuilt ZIP.
             </strong>
-            <p>Make sure these values are correct for the target environment, or use DeploymentSettings.json instead.</p>
+            <p>
+              A manual or PAC CLI import may keep an existing value in the target environment. After import,
+              confirm these values, or import from the Power Platform tab so Solution Studio sends them as
+              component parameters.
+            </p>
+            <div className="review-env-values">
+              <div className="review-env-values-head">
+                <span>Edited values</span>
+                <CopyButton text={envValuesText} label="Copy values" size="sm" />
+              </div>
+              <ul>
+                {envValues.map((value) => (
+                  <li key={value.SchemaName}>
+                    <code>{value.SchemaName}</code>
+                    <span title={value.Value}>{value.Value || '(empty)'}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </div>
       ) : null}

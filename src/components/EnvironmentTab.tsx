@@ -292,8 +292,9 @@ export function EnvironmentTab({
         <AlertTriangle size={15} />
         <span>
           Secret variables cannot be exported with values. Set them in the target environment or supply them
-          through your deployment pipeline. Environment-specific values can also live in{' '}
-          <code>DeploymentSettings.json</code> instead of the ZIP.
+          through your deployment pipeline. Values saved in the ZIP may not overwrite an existing value in
+          the target environment — confirm them after import, or use the Power Platform tab, which sends
+          edited values as component parameters.
         </span>
       </div>
     </div>

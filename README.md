@@ -22,7 +22,8 @@ sign-in and talks directly to Microsoft APIs from your browser.
   and expects; the original package is never modified.
 - **Environment variables** — see defaults and current values, edit values, and write them back into
   `customizations.xml` or the modern `environmentvariabledefinitions/<name>/environmentvariablevalues.json`
-  sidecar files. Managed exports are supported.
+  sidecar files. Managed exports are supported. Edited values are also sent as `ComponentParameters`
+  during a cloud import, because Dataverse may keep an existing target value instead of the ZIP value.
 - **Connection references** — map logical references to target connection IDs. These IDs go into
   deployment settings, not into the solution ZIP.
 - **Connection consolidation** — group references by connector and apply one shared connection ID
@@ -149,8 +150,13 @@ consent error. The app never requests application permissions and holds no clien
 - Import is destructive. The confirmation dialog and acknowledgment are mandatory, and the app blocks
   the import when the pre-import health report has failed checks. Keep a backup solution in the target.
 - Connection references are sent as `ComponentParameters` only when **Bind connection references** is
-  enabled and the deployment settings contain a connection ID. Environment variable values travel in
-  the rebuilt ZIP.
+  enabled and the deployment settings contain a connection ID. Edited environment variable values are
+  always sent as `ComponentParameters`; unedited variables are left alone so the target environment
+  keeps its existing value.
+- Dataverse value precedence during import is not consistent across deployment paths. A manual or PAC
+  CLI import can keep an existing target value even when the ZIP contains a different one. After any
+  import, confirm the environment values, or use the app's cloud import so edited values are pushed
+  explicitly.
 - Canvas app (`.msapp`) binaries still cannot be rewritten, so their embedded connections must be
   verified after import. This applies to both the manual and cloud flows.
 - `ImportSolutionAsync` continues server-side even if you close the tab. Check solution history in the

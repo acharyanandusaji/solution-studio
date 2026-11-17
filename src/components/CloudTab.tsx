@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import type { SolutionEdits, SolutionPackage, ToastKind } from '../types'
 import type { BuildResult } from '../lib/package'
-import { generateDeploymentSettings } from '../lib/package'
+import { editedEnvironmentValues, generateDeploymentSettings } from '../lib/package'
 import { cx, formatBytes } from '../lib/format'
 import {
   acquireToken,
@@ -317,7 +317,12 @@ export function CloudTab({
       })
 
       const token = await acquireToken(config, dataverseScopes(org), { interactive: true })
-      const componentParameters = buildComponentParameters(generateDeploymentSettings(pkg, edits))
+      const settings = generateDeploymentSettings(pkg, edits)
+      const componentParameters = buildComponentParameters({
+        // Only edited values are pushed, so unedited variables keep the target value.
+        EnvironmentVariables: editedEnvironmentValues(pkg, edits),
+        ConnectionReferences: importOptions.bindConnections ? settings.ConnectionReferences : [],
+      })
       const handle = await startImport(org, token, built.blob, importOptions, componentParameters)
 
       setProgress({

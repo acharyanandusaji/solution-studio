@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DeploymentSettings } from '../../types'
-import { buildComponentParameters, listSolutions, normalizeOrgUrl } from './dataverse'
+import { buildComponentParameters, listSolutions, normalizeOrgUrl, startImport } from './dataverse'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -129,5 +129,74 @@ describe('buildComponentParameters', () => {
     expect(
       buildComponentParameters({ EnvironmentVariables: [], ConnectionReferences: [] }),
     ).toEqual([])
+  })
+
+  it('maps environment values to component parameters before connection references', () => {
+    expect(
+      buildComponentParameters({
+        EnvironmentVariables: [
+          { SchemaName: 'con_ApiBaseUrl', Value: 'https://edited.example/api' },
+          { SchemaName: 'con_Blank', Value: '' },
+          { SchemaName: '   ', Value: 'ignored' },
+        ],
+        ConnectionReferences: settings.ConnectionReferences,
+      }),
+    ).toEqual([
+      {
+        '@odata.type': 'Microsoft.Dynamics.CRM.environmentvariablevalue',
+        schemaname: 'con_ApiBaseUrl',
+        value: 'https://edited.example/api',
+      },
+      {
+        '@odata.type': 'Microsoft.Dynamics.CRM.connectionreference',
+        connectionreferencelogicalname: 'cr_sharedcommondataserviceforapps_abc',
+        connectionid:
+          '/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps/connections/123',
+        connectorid: '/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps',
+      },
+    ])
+  })
+})
+
+describe('startImport', () => {
+  it('sends component parameters even when connection binding is disabled', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+        return {
+          ok: true,
+          json: async () => ({ AsyncOperationId: '{11111111-2222-3333-4444-555555555555}' }),
+        }
+      }),
+    )
+
+    await startImport(
+      'https://org.crm.dynamics.com',
+      'token',
+      new Blob(['zip']),
+      {
+        overwriteUnmanagedCustomizations: false,
+        publishWorkflows: false,
+        skipProductUpdateDependencies: false,
+        bindConnections: false,
+      },
+      [
+        {
+          '@odata.type': 'Microsoft.Dynamics.CRM.environmentvariablevalue',
+          schemaname: 'con_ApiBaseUrl',
+          value: 'https://edited.example/api',
+        },
+      ],
+    )
+
+    expect(bodies[0].ComponentParameters).toEqual([
+      {
+        '@odata.type': 'Microsoft.Dynamics.CRM.environmentvariablevalue',
+        schemaname: 'con_ApiBaseUrl',
+        value: 'https://edited.example/api',
+      },
+    ])
   })
 })

@@ -279,6 +279,25 @@ export function effectiveConnectionId(
 }
 
 /**
+ * Environment values the user actually edited. Only these should be pushed as
+ * import component parameters, so unedited variables keep the value that
+ * already exists in the target environment.
+ */
+export function editedEnvironmentValues(
+  pkg: SolutionPackage,
+  edits: SolutionEdits,
+): Array<{ SchemaName: string; Value: string }> {
+  return pkg.environmentVariables
+    .filter((variable) =>
+      Object.prototype.hasOwnProperty.call(edits.envVarValues, variable.schemaName),
+    )
+    .map((variable) => ({
+      SchemaName: variable.schemaName,
+      Value: edits.envVarValues[variable.schemaName],
+    }))
+}
+
+/**
  * Connection references that remain after structural merges. Merged-away
  * references are removed from the ZIP and from deployment settings.
  */

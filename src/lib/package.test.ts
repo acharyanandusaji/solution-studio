@@ -2,6 +2,7 @@ import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 import {
   buildEditedPackage,
+  editedEnvironmentValues,
   generateDeploymentSettings,
   initialEdits,
   loadSolutionPackage,
@@ -115,6 +116,18 @@ describe('managed solution environment variables', () => {
         .async('string'),
     )
     expect(flagJson.environmentvariablevalues.environmentvariablevalue.value).toBe('true')
+  })
+
+  it('returns only edited values for import component parameters', async () => {
+    const pkg = await loadSolutionPackage(await managedZip())
+    const edits = initialEdits(pkg)
+
+    expect(editedEnvironmentValues(pkg, edits)).toEqual([])
+
+    edits.envVarValues = { con_Flag: 'true', con_Missing: 'ignored' }
+    expect(editedEnvironmentValues(pkg, edits)).toEqual([
+      { SchemaName: 'con_Flag', Value: 'true' },
+    ])
   })
 })
 

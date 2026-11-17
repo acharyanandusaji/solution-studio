@@ -142,13 +142,24 @@ export async function exportSolution(
 }
 
 /**
- * Connection references are not stored in the exported ZIP. Dataverse expects
- * them as `connectionreference` component parameters during import.
+ * Connection references and environment values are not reliably applied from
+ * the exported ZIP. Dataverse expects them as component parameters during
+ * import, which overwrite the values in the target environment.
  */
 export function buildComponentParameters(
   settings: DeploymentSettings,
 ): ComponentParameter[] {
   const parameters: ComponentParameter[] = []
+  for (const variable of settings.EnvironmentVariables) {
+    const schemaName = variable.SchemaName?.trim()
+    const value = variable.Value
+    if (!schemaName || typeof value !== 'string' || value.trim() === '') continue
+    parameters.push({
+      '@odata.type': 'Microsoft.Dynamics.CRM.environmentvariablevalue',
+      schemaname: schemaName,
+      value,
+    })
+  }
   for (const reference of settings.ConnectionReferences) {
     const connectionId = reference.ConnectionId.trim()
     if (!connectionId || !reference.LogicalName) continue
@@ -177,7 +188,9 @@ export async function startImport(
     SkipProductUpdateDependencies: options.skipProductUpdateDependencies,
     ImportJobId: crypto.randomUUID(),
   }
-  if (options.bindConnections && componentParameters.length > 0) {
+  // Environment values must always be sent when present, independently of the
+  // connection-binding toggle.
+  if (componentParameters.length > 0) {
     body.ComponentParameters = componentParameters
   }
 

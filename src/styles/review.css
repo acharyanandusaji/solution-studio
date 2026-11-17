@@ -189,6 +189,65 @@
   margin-top: 14px;
 }
 
+.review-env-values {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(7, 12, 21, 0.35);
+}
+
+.review-env-values-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.review-env-values-head > span {
+  color: var(--subtle);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.review-env-values ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.review-env-values li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 10px;
+  align-items: baseline;
+  font-size: 10.5px;
+}
+
+.review-env-values li code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #9fbce0;
+  overflow-wrap: anywhere;
+}
+
+.review-env-values li span {
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .review-output {
   display: flex;
   align-items: center;
