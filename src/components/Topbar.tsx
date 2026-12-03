@@ -8,6 +8,7 @@ const TAB_LABELS: Record<TabId, string> = {
   solution: 'Solution settings',
   environment: 'Environment variables',
   connections: 'Connection references',
+  roles: 'Security roles',
   dependencies: 'Dependency analysis',
   deployment: 'Deployment settings',
   files: 'ZIP explorer',

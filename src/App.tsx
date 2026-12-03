@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   DeploymentProfile,
+  SecurityRoleAddition,
+  SecurityRoleEdit,
   SolutionEdits,
   SolutionPackage,
   TabId,
@@ -35,6 +37,7 @@ import { OverviewTab } from './components/OverviewTab'
 import { SolutionTab } from './components/SolutionTab'
 import { EnvironmentTab } from './components/EnvironmentTab'
 import { ConnectionsTab } from './components/ConnectionsTab'
+import { SecurityRolesTab } from './components/SecurityRolesTab'
 import { DependenciesTab } from './components/DependenciesTab'
 import { DeploymentTab } from './components/DeploymentTab'
 import { FilesTab } from './components/FilesTab'
@@ -232,6 +235,77 @@ export default function App() {
     toast('info', 'Merge reset', 'The original connection references will be kept.')
   }, [toast])
 
+  const updateSecurityRole = useCallback((roleId: string, role: SecurityRoleEdit) => {
+    setEdits((current) => {
+      if (!current) return current
+      if (current.roleAdditions?.some((addition) => addition.id === roleId)) {
+        return {
+          ...current,
+          roleAdditions: current.roleAdditions.map((addition) =>
+            addition.id === roleId ? { ...addition, ...role } : addition,
+          ),
+        }
+      }
+      return {
+        ...current,
+        roleEdits: { ...(current.roleEdits ?? {}), [roleId]: role },
+      }
+    })
+  }, [])
+
+  const addSecurityRole = useCallback((role: SecurityRoleAddition) => {
+    setEdits((current) =>
+      current
+        ? {
+            ...current,
+            roleAdditions: [...(current.roleAdditions ?? []), role],
+            roleRemovals: (current.roleRemovals ?? []).filter((id) => id !== role.id),
+          }
+        : current,
+    )
+  }, [])
+
+  const removeSecurityRole = useCallback((roleId: string) => {
+    setEdits((current) => {
+      if (!current) return current
+      const roleEdits = { ...(current.roleEdits ?? {}) }
+      delete roleEdits[roleId]
+      const additions = current.roleAdditions ?? []
+      if (additions.some((addition) => addition.id === roleId)) {
+        return {
+          ...current,
+          roleEdits,
+          roleAdditions: additions.filter((addition) => addition.id !== roleId),
+        }
+      }
+      return {
+        ...current,
+        roleEdits,
+        roleRemovals: [...new Set([...(current.roleRemovals ?? []), roleId])],
+      }
+    })
+  }, [])
+
+  const restoreSecurityRole = useCallback((roleId: string) => {
+    setEdits((current) =>
+      current
+        ? {
+            ...current,
+            roleRemovals: (current.roleRemovals ?? []).filter((id) => id !== roleId),
+          }
+        : current,
+    )
+  }, [])
+
+  const resetSecurityRoles = useCallback(() => {
+    setEdits((current) =>
+      current
+        ? { ...current, roleEdits: {}, roleAdditions: [], roleRemovals: [] }
+        : current,
+    )
+    toast('info', 'Security role changes reset', 'The original roles will be kept.')
+  }, [toast])
+
   const changes = useMemo(
     () => (pkg && edits ? buildChangeList(pkg, edits) : []),
     [pkg, edits],
@@ -293,12 +367,17 @@ export default function App() {
       addVersionHistory(entry)
       setHistory(getVersionHistory(pkg.solution.uniqueName))
       setReviewOpen(false)
+      const roleParts = [
+        result.addedSecurityRoles > 0 ? `${result.addedSecurityRoles} role${result.addedSecurityRoles === 1 ? '' : 's'} added` : '',
+        result.updatedSecurityRoles > 0 ? `${result.updatedSecurityRoles} role${result.updatedSecurityRoles === 1 ? '' : 's'} updated` : '',
+        result.removedSecurityRoles > 0 ? `${result.removedSecurityRoles} role${result.removedSecurityRoles === 1 ? '' : 's'} removed` : '',
+      ].filter(Boolean)
       toast(
         'success',
         'Solution ZIP downloaded',
         `${result.fileName} · ${result.appliedEnvironmentVariables} environment value${
           result.appliedEnvironmentVariables === 1 ? '' : 's'
-        } written${
+        } written${roleParts.length > 0 ? ` · ${roleParts.join(', ')}` : ''}${
           result.mergedConnectionReferences > 0
             ? ` · ${result.mergedConnectionReferences} reference${
                 result.mergedConnectionReferences === 1 ? '' : 's'
@@ -438,6 +517,17 @@ export default function App() {
             onNotifyCopied={(ok) =>
               toast(ok ? 'success' : 'error', ok ? 'Copied to clipboard' : 'Copy failed')
             }
+          />
+        ) : null}
+        {tab === 'roles' ? (
+          <SecurityRolesTab
+            pkg={pkg}
+            edits={edits}
+            onUpdateRole={updateSecurityRole}
+            onAddRole={addSecurityRole}
+            onRemoveRole={removeSecurityRole}
+            onRestoreRole={restoreSecurityRole}
+            onResetRoles={resetSecurityRoles}
           />
         ) : null}
         {tab === 'dependencies' ? (

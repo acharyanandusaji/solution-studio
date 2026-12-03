@@ -73,6 +73,16 @@ export const ENV_PROFILES = [
   { id: 'prod', label: 'Production', tone: 'rose' },
 ] as const
 
+/** Dataverse privilege depths, in ascending order. */
+export const PRIVILEGE_LEVELS = ['Basic', 'Local', 'Deep', 'Global'] as const
+
+export const PRIVILEGE_LEVEL_LABELS: Record<string, string> = {
+  Basic: 'User',
+  Local: 'Business unit',
+  Deep: 'Parent: Child BU',
+  Global: 'Organization',
+}
+
 export const SOLUTION_XML = 'solution.xml'
 export const CUSTOMIZATIONS_XML = 'customizations.xml'
 

@@ -37,6 +37,7 @@ const SOLUTION_XML = `<?xml version="1.0" encoding="utf-8"?>
       <RootComponent type="380" id="{A5B9C1D2-1111-4A2B-9C3D-000000000009}" behavior="0" />
       <RootComponent type="380" id="{A5B9C1D2-1111-4A2B-9C3D-000000000010}" behavior="0" />
       <RootComponent type="380" id="{A5B9C1D2-1111-4A2B-9C3D-000000000011}" behavior="0" />
+      <RootComponent type="20" id="{A5B9C1D2-1111-4A2B-9C3D-000000000012}" behavior="0" />
     </RootComponents>
     <MissingDependencies>
       <MissingDependency>
@@ -69,6 +70,19 @@ const CUSTOMIZATIONS_XML = `<?xml version="1.0" encoding="utf-8"?>
       </EntityInfo>
     </Entity>
   </Entities>
+  <Roles>
+    <Role id="{A5B9C1D2-1111-4A2B-9C3D-000000000012}" name="Contoso Field Inspector">
+      <IsCustomizable>1</IsCustomizable>
+      <RolePrivileges>
+        <RolePrivilege name="prvCreatecon_inspection" level="Basic" />
+        <RolePrivilege name="prvReadcon_inspection" level="Basic" />
+        <RolePrivilege name="prvWritecon_inspection" level="Basic" />
+        <RolePrivilege name="prvAppendcon_inspection" level="Basic" />
+        <RolePrivilege name="prvReadAccount" level="Global" />
+        <RolePrivilege name="prvReadContact" level="Global" />
+      </RolePrivileges>
+    </Role>
+  </Roles>
   <environmentvariabledefinitions>
     <environmentvariabledefinition schemaname="con_ApiBaseUrl">
       <displayname default="API Base URL" />

@@ -2,6 +2,7 @@ import {
   effectiveConnectionId,
   effectiveConnectionReferences,
   effectiveEnvironmentValue,
+  effectiveSecurityRoles,
 } from './package'
 import { isValidVersion, validateXml } from './xml'
 import type { HealthReport, SolutionEdits, SolutionPackage, ValidationCheck } from '../types'
@@ -229,6 +230,109 @@ export function buildHealthReport(
         category: 'deployment',
       })
     }
+  }
+
+  const removedRoleIds = new Set(edits.roleRemovals ?? [])
+  const roleEdits = edits.roleEdits ?? {}
+  const addedRoles = (edits.roleAdditions ?? []).filter(
+    (role) => !removedRoleIds.has(role.id),
+  )
+  const removedRoles = pkg.securityRoles.filter((role) => removedRoleIds.has(role.id))
+  const editedRoles = pkg.securityRoles.filter(
+    (role) => !removedRoleIds.has(role.id) && Boolean(roleEdits[role.id]),
+  )
+  const effectiveRoles = effectiveSecurityRoles(pkg, edits)
+  if (pkg.securityRoles.length > 0 || addedRoles.length > 0) {
+    const blankRoles = effectiveRoles.filter((role) => !role.name.trim())
+    if (blankRoles.length > 0) {
+      add({
+        id: 'security-role-names',
+        label: 'Security roles need names',
+        status: 'fail',
+        detail: `${blankRoles.length} role${
+          blankRoles.length === 1 ? '' : 's'
+        } have an empty name. Dataverse rejects roles without a name.`,
+        category: 'security',
+      })
+    } else {
+      add({
+        id: 'security-role-names',
+        label: 'Security role names are set',
+        status: 'pass',
+        detail: `${effectiveRoles.length} security role${
+          effectiveRoles.length === 1 ? '' : 's'
+        } will be present in the rebuilt package.`,
+        category: 'security',
+      })
+    }
+
+    const nameCounts = new Map<string, number>()
+    for (const role of effectiveRoles) {
+      const key = role.name.trim().toLowerCase()
+      if (!key) continue
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1)
+    }
+    const duplicateNames = [...nameCounts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([name]) => name)
+    if (duplicateNames.length > 0) {
+      add({
+        id: 'security-role-duplicates',
+        label: 'Security role names must be unique',
+        status: 'fail',
+        detail: `Duplicate role name${
+          duplicateNames.length === 1 ? '' : 's'
+        }: ${duplicateNames.join(', ')}. Rename one of the roles before downloading.`,
+        category: 'security',
+      })
+    }
+
+    const rolesWithoutPrivileges = addedRoles.filter((role) => role.privileges.length === 0)
+    if (rolesWithoutPrivileges.length > 0) {
+      add({
+        id: 'security-role-empty-privileges',
+        label: 'New roles have no privileges',
+        status: 'warn',
+        detail: `${rolesWithoutPrivileges.length} new role${
+          rolesWithoutPrivileges.length === 1 ? '' : 's'
+        } will be imported without privileges. Add at least one privilege if the role should grant access.`,
+        category: 'security',
+      })
+    }
+  }
+
+  if (editedRoles.length > 0) {
+    add({
+      id: 'security-role-edits',
+      label: 'Security roles will be updated',
+      status: 'info',
+      detail: `${editedRoles.length} role${
+        editedRoles.length === 1 ? '' : 's'
+      } will be rewritten in customizations.xml or Roles/*.xml.`,
+      category: 'security',
+    })
+  }
+  if (addedRoles.length > 0) {
+    add({
+      id: 'security-role-additions',
+      label: 'Security roles will be added',
+      status: 'info',
+      detail: `${addedRoles.length} role${
+        addedRoles.length === 1 ? '' : 's'
+      } will be added with type 20 root components in solution.xml.`,
+      category: 'security',
+    })
+  }
+  if (removedRoles.length > 0) {
+    add({
+      id: 'security-role-removals',
+      label: 'Security roles will be removed',
+      status: 'warn',
+      detail: `${removedRoles.length} role${
+        removedRoles.length === 1 ? '' : 's'
+      } and their root components will be removed. Existing users and teams in the target environment may still reference the old roles.`,
+      category: 'security',
+    })
   }
 
   if (edits.solutionXmlOverride) {

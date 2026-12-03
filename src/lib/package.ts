@@ -9,6 +9,7 @@ import type {
   ConnectionReference,
   DeploymentSettings,
   EnvironmentVariable,
+  SecurityRole,
   SolutionEdits,
   SolutionPackage,
   ZipFileInfo,
@@ -19,17 +20,22 @@ import {
   replaceConnectionReferenceNames,
 } from './connections'
 import {
+  addRootComponent,
+  addSecurityRole,
   parseConnectionReferences,
   parseEnvironmentVariableDefinitionFile,
   parseEnvironmentVariables,
   parseEnvironmentVariableValueFile,
+  parseSecurityRoles,
   parseSolutionXml,
   removeConnectionReferences,
   removeMissingDependencies,
   removeRootComponents,
+  removeSecurityRole,
   setEnvironmentVariableValue,
   setEnvironmentVariableValueFile,
   setManagedFlag,
+  setSecurityRole,
   setSolutionVersion,
   validateXml,
 } from './xml'
@@ -117,14 +123,34 @@ export async function loadSolutionPackage(file: File): Promise<SolutionPackage> 
 
   let environmentVariables: EnvironmentVariable[] = []
   let connectionReferences: ConnectionReference[] = []
+  const securityRoles: SecurityRole[] = []
   if (customizationsXml) {
     try {
       environmentVariables = parseEnvironmentVariables(customizationsXml)
       connectionReferences = parseConnectionReferences(customizationsXml)
+      securityRoles.push(...parseSecurityRoles(customizationsXml))
     } catch (error) {
       throw new SolutionLoadError(
         `customizations.xml could not be inspected. ${(error as Error).message}`,
       )
+    }
+  }
+
+  const rolesById = new Map(securityRoles.map((role) => [role.id, role]))
+  const rolePathPattern = /^(?:.*\/)?Roles\/[^/]+\.xml$/i
+  const roleFiles = allPaths.filter((path) => rolePathPattern.test(path))
+  for (const path of roleFiles) {
+    try {
+      const xml = stripBom(await zip.file(path)!.async('string'))
+      for (const role of parseSecurityRoles(xml)) {
+        rolesById.set(role.id, {
+          ...role,
+          filePath: path,
+          sidecar: true,
+        })
+      }
+    } catch {
+      // A malformed role sidecar should not block the rest of the package.
     }
   }
 
@@ -232,6 +258,7 @@ export async function loadSolutionPackage(file: File): Promise<SolutionPackage> 
     environmentVariables,
     environmentVariableValuePaths,
     connectionReferences,
+    securityRoles: [...rolesById.values()],
     files,
     loadedAt: new Date().toISOString(),
     hasWebResources,
@@ -254,6 +281,9 @@ export function initialEdits(pkg: SolutionPackage): SolutionEdits {
       ]),
     ),
     connectionMerges: {},
+    roleEdits: {},
+    roleAdditions: [],
+    roleRemovals: [],
   }
 }
 
@@ -298,6 +328,42 @@ export function editedEnvironmentValues(
 }
 
 /**
+ * Security roles after removals, per-role edits and additions are applied.
+ * The source package itself is never mutated.
+ */
+export function effectiveSecurityRoles(
+  pkg: SolutionPackage,
+  edits: SolutionEdits,
+): SecurityRole[] {
+  const removals = new Set(edits.roleRemovals ?? [])
+  const roleEdits = edits.roleEdits ?? {}
+  const effective = pkg.securityRoles
+    .filter((role) => !removals.has(role.id))
+    .map((role) => {
+      const edit = roleEdits[role.id]
+      return edit
+        ? {
+            ...role,
+            name: edit.name,
+            isCustomizable: edit.isCustomizable,
+            privileges: edit.privileges,
+          }
+        : role
+    })
+
+  for (const addition of edits.roleAdditions ?? []) {
+    if (removals.has(addition.id)) continue
+    effective.push({
+      id: addition.id,
+      name: addition.name,
+      isCustomizable: addition.isCustomizable,
+      privileges: addition.privileges,
+    })
+  }
+  return effective
+}
+
+/**
  * Connection references that remain after structural merges. Merged-away
  * references are removed from the ZIP and from deployment settings.
  */
@@ -334,6 +400,9 @@ export interface BuildResult {
   appliedEnvironmentVariables: number
   mergedConnectionReferences: number
   rewrittenFlowFiles: number
+  updatedSecurityRoles: number
+  addedSecurityRoles: number
+  removedSecurityRoles: number
 }
 
 export function outputFileName(pkg: SolutionPackage, edits: SolutionEdits): string {
@@ -386,6 +455,25 @@ export async function buildEditedPackage(
     })
   }
 
+  const roleRemovals = new Set(edits.roleRemovals ?? [])
+  const roleEdits = edits.roleEdits ?? {}
+  const roleAdditions = (edits.roleAdditions ?? []).filter(
+    (role) => !roleRemovals.has(role.id),
+  )
+  if (roleRemovals.size > 0) {
+    solutionXml = removeRootComponents(solutionXml, {
+      type: 20,
+      ids: [...roleRemovals],
+    })
+  }
+  for (const role of roleAdditions) {
+    solutionXml = addRootComponent(solutionXml, {
+      type: 20,
+      id: role.id,
+      behavior: '0',
+    })
+  }
+
   const solutionValidation = validateXml(solutionXml)
   if (!solutionValidation.valid) {
     throw new Error(`The edited solution.xml is not valid XML. ${solutionValidation.error}`)
@@ -394,6 +482,19 @@ export async function buildEditedPackage(
   let customizationsXml = edits.customizationsXmlOverride ?? pkg.customizationsXml
   let customizationsChanged = false
   let appliedEnvironmentVariables = 0
+  const customizationsPath = pkg.customizationsPath || CUSTOMIZATIONS_XML
+  const needsInlineCustomizations =
+    roleAdditions.length > 0 ||
+    pkg.securityRoles.some(
+      (role) =>
+        !role.sidecar &&
+        (roleRemovals.has(role.id) || Boolean(roleEdits[role.id])),
+    )
+  if (!customizationsXml && needsInlineCustomizations) {
+    customizationsXml =
+      '<?xml version="1.0" encoding="utf-8"?>\n<ImportExportXml>\n</ImportExportXml>'
+    customizationsChanged = true
+  }
 
   if (mergedNames.length > 0 && customizationsXml) {
     customizationsXml = removeConnectionReferences(customizationsXml, mergedNames)
@@ -448,6 +549,79 @@ export async function buildEditedPackage(
     }
   }
 
+  const roleFileOverrides = new Map<string, string>()
+  const deletedRoleFiles = new Set<string>()
+  const originalRoleFiles = new Map<string, string>()
+  const readRoleFile = async (path: string): Promise<string> => {
+    if (roleFileOverrides.has(path)) return roleFileOverrides.get(path)!
+    if (originalRoleFiles.has(path)) return originalRoleFiles.get(path)!
+    const entry = pkg.zip.file(path)
+    if (!entry) return ''
+    const text = stripBom(await entry.async('string'))
+    originalRoleFiles.set(path, text)
+    return text
+  }
+
+  let updatedSecurityRoles = 0
+  let addedSecurityRoles = 0
+  let removedSecurityRoles = 0
+
+  for (const role of pkg.securityRoles) {
+    const remove = roleRemovals.has(role.id)
+    const edit = roleEdits[role.id]
+    if (!remove && !edit) continue
+
+    if (remove) {
+      removedSecurityRoles += 1
+      if (role.sidecar && role.filePath) {
+        const existing = await readRoleFile(role.filePath)
+        const updated = removeSecurityRole(existing, role.id)
+        if (/<Role\b/i.test(updated)) {
+          roleFileOverrides.set(role.filePath, updated)
+        } else {
+          roleFileOverrides.delete(role.filePath)
+          deletedRoleFiles.add(role.filePath)
+        }
+      }
+      if (customizationsXml) {
+        const updated = removeSecurityRole(customizationsXml, role.id)
+        if (updated !== customizationsXml) {
+          customizationsXml = updated
+          customizationsChanged = true
+        }
+      }
+      continue
+    }
+
+    if (!edit) continue
+    if (role.sidecar && role.filePath) {
+      const existing = await readRoleFile(role.filePath)
+      roleFileOverrides.set(role.filePath, setSecurityRole(existing, role.id, edit))
+    } else if (customizationsXml) {
+      customizationsXml = setSecurityRole(customizationsXml, role.id, edit)
+      customizationsChanged = true
+    }
+    updatedSecurityRoles += 1
+  }
+
+  for (const role of roleAdditions) {
+    if (!customizationsXml) {
+      throw new Error('customizations.xml is required to add a security role.')
+    }
+    customizationsXml = addSecurityRole(customizationsXml, role)
+    customizationsChanged = true
+    addedSecurityRoles += 1
+  }
+
+  for (const [path, text] of roleFileOverrides) {
+    const roleValidation = validateXml(text)
+    if (!roleValidation.valid) {
+      throw new Error(
+        `The edited role file ${path} is not valid XML. ${roleValidation.error}`,
+      )
+    }
+  }
+
   if (customizationsChanged) {
     const customizationsValidation = validateXml(customizationsXml)
     if (!customizationsValidation.valid) {
@@ -461,6 +635,7 @@ export async function buildEditedPackage(
   let rewrittenFlowFiles = 0
   const paths = Object.keys(pkg.zip.files).sort()
   for (const path of paths) {
+    if (deletedRoleFiles.has(path)) continue
     const entry = pkg.zip.files[path]
     if (entry.dir) {
       output.file(path, null, {
@@ -481,8 +656,16 @@ export async function buildEditedPackage(
         comment: entry.comment,
         compression: 'DEFLATE',
       })
-    } else if (path === pkg.customizationsPath && customizationsXml) {
+    } else if (path === customizationsPath && customizationsXml) {
       output.file(path, customizationsXml, {
+        date: entry.date,
+        unixPermissions: entry.unixPermissions,
+        dosPermissions: entry.dosPermissions,
+        comment: entry.comment,
+        compression: 'DEFLATE',
+      })
+    } else if (roleFileOverrides.has(path)) {
+      output.file(path, roleFileOverrides.get(path)!, {
         date: entry.date,
         unixPermissions: entry.unixPermissions,
         dosPermissions: entry.dosPermissions,
@@ -533,6 +716,14 @@ export async function buildEditedPackage(
     }
   }
 
+  if (customizationsChanged && customizationsXml && !pkg.zip.files[customizationsPath]) {
+    output.file(customizationsPath, customizationsXml, { compression: 'DEFLATE' })
+  }
+  for (const [path, text] of roleFileOverrides) {
+    if (!pkg.zip.files[path]) {
+      output.file(path, text, { compression: 'DEFLATE' })
+    }
+  }
   for (const [path, text] of valueFileOverrides) {
     if (!pkg.zip.files[path]) {
       output.file(path, text, { compression: 'DEFLATE' })
@@ -555,6 +746,9 @@ export async function buildEditedPackage(
     appliedEnvironmentVariables,
     mergedConnectionReferences: mergedReferences.length,
     rewrittenFlowFiles,
+    updatedSecurityRoles,
+    addedSecurityRoles,
+    removedSecurityRoles,
   }
 }
 

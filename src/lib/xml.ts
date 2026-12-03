@@ -1,12 +1,22 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
-import { COMPONENT_TYPES, ENV_VAR_TYPES, VERSION_PART_MAX } from './constants'
+import {
+  COMPONENT_TYPES,
+  ENV_VAR_TYPES,
+  PRIVILEGE_LEVELS,
+  VERSION_PART_MAX,
+} from './constants'
 import type {
   ConnectionReference,
   DependencyItem,
   EnvironmentVariable,
   MissingDependency,
+  PrivilegeLevel,
   PublisherInfo,
   RootComponent,
+  SecurityRole,
+  SecurityRoleAddition,
+  SecurityRoleEdit,
+  SecurityRolePrivilege,
   SolutionInfo,
 } from '../types'
 
@@ -596,6 +606,301 @@ export function setEnvironmentVariableValue(
     )
   }
   throw new Error('Could not find the ImportExportXml root to add the environment variable value.')
+}
+
+function formatGuid(value: string): string {
+  return `{${normalizeGuid(value)}}`
+}
+
+function readPrivilegeLevel(value: string | undefined): PrivilegeLevel {
+  const match = PRIVILEGE_LEVELS.find(
+    (level) => level.toLowerCase() === (value ?? '').trim().toLowerCase(),
+  )
+  return match ?? 'Basic'
+}
+
+function mapSecurityRole(node: unknown): SecurityRole | null {
+  const id = normalizeGuid(attr(node, 'id') ?? textOf(child(node, 'RoleId')))
+  if (!id) return null
+
+  const name = attr(node, 'name') ?? textOf(child(node, 'Name'))
+  const customizableRaw = textOf(child(node, 'IsCustomizable'))
+  const isCustomizable = customizableRaw
+    ? /^(1|true)$/i.test(customizableRaw.trim())
+    : true
+
+  const privileges: SecurityRolePrivilege[] = []
+  const seen = new Set<string>()
+  for (const item of asArray(child(child(node, 'RolePrivileges'), 'RolePrivilege'))) {
+    const privilegeName = (attr(item, 'name') ?? textOf(child(item, 'Name'))).trim()
+    if (!privilegeName) continue
+    const key = privilegeName.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    privileges.push({
+      name: privilegeName,
+      level: readPrivilegeLevel(attr(item, 'level') ?? textOf(child(item, 'Level'))),
+    })
+  }
+
+  return {
+    id,
+    name: name.trim(),
+    isCustomizable,
+    privileges,
+  }
+}
+
+/**
+ * Reads security roles from customizations.xml or from a `Roles/*.xml` sidecar
+ * file. Both the inline `<Roles><Role>` form and a `<Role>` root element are
+ * supported.
+ */
+export function parseSecurityRoles(xml: string | undefined): SecurityRole[] {
+  if (!xml?.trim()) return []
+  const parsed = parseXml(xml)
+  const root =
+    child(parsed, 'ImportExportXml') ??
+    child(parsed, 'importexportxml') ??
+    parsed
+  const nodes = [
+    ...asArray(child(root, 'Role')),
+    ...asArray(child(child(root, 'Roles'), 'Role')),
+  ]
+  const roles = new Map<string, SecurityRole>()
+  for (const node of nodes) {
+    const role = mapSecurityRole(node)
+    if (role && !roles.has(role.id)) roles.set(role.id, role)
+  }
+  return [...roles.values()]
+}
+
+export function parseSecurityRoleFile(xml: string): SecurityRole | null {
+  return parseSecurityRoles(xml)[0] ?? null
+}
+
+function roleElementPattern(id: string): RegExp {
+  const guid = escapeRegExp(normalizeGuid(id))
+  return new RegExp(
+    `<Role\\b(?=[^>]*\\bid\\s*=\\s*["']\\{?${guid}\\}?["'])[^>]*(?:\\/>|>[\\s\\S]*?<\\/Role>)`,
+    'i',
+  )
+}
+
+function roleBlockPattern(id: string): RegExp {
+  const guid = escapeRegExp(normalizeGuid(id))
+  return new RegExp(
+    `[ \\t]*<Role\\b(?=[^>]*\\bid\\s*=\\s*["']\\{?${guid}\\}?["'])[^>]*(?:\\/>|>[\\s\\S]*?<\\/Role>)[ \\t]*\\r?\\n?`,
+    'i',
+  )
+}
+
+function setTagAttribute(tag: string, name: string, value: string): string {
+  const escaped = escapeXml(value)
+  const pattern = new RegExp(`(\\b${escapeRegExp(name)}\\s*=\\s*)(["'])([\\s\\S]*?)\\2`, 'i')
+  if (pattern.test(tag)) {
+    return tag.replace(
+      pattern,
+      (_match, prefix: string, quote: string) => `${prefix}${quote}${escaped}${quote}`,
+    )
+  }
+  return tag.replace(/\s*(\/?>)$/, ` ${name}="${escaped}"$1`)
+}
+
+function renderPrivileges(
+  privileges: SecurityRolePrivilege[],
+  indent: string,
+): string {
+  const unique = new Map<string, SecurityRolePrivilege>()
+  for (const privilege of privileges) {
+    const name = privilege.name.trim()
+    if (!name) continue
+    unique.set(name.toLowerCase(), {
+      name,
+      level: readPrivilegeLevel(privilege.level),
+    })
+  }
+  if (unique.size === 0) return `${indent}<RolePrivileges />`
+  const rows = [...unique.values()]
+    .map(
+      (privilege) =>
+        `${indent}  <RolePrivilege name="${escapeXml(privilege.name)}" level="${privilege.level}" />`,
+    )
+    .join('\n')
+  return `${indent}<RolePrivileges>\n${rows}\n${indent}</RolePrivileges>`
+}
+
+function renderRole(role: SecurityRoleAddition, indent: string): string {
+  return [
+    `${indent}<Role id="${formatGuid(role.id)}" name="${escapeXml(role.name.trim())}">`,
+    `${indent}  <IsCustomizable>${role.isCustomizable ? '1' : '0'}</IsCustomizable>`,
+    renderPrivileges(role.privileges, `${indent}  `),
+    `${indent}</Role>`,
+  ].join('\n')
+}
+
+function childIndentFor(content: string, fallback: string): string {
+  const match = /\n([ \t]+)<[^/!?]/i.exec(content)
+  return match?.[1] ?? `${fallback}  `
+}
+
+/**
+ * Updates the editable fields of one role without dropping other metadata such
+ * as Description, AppliesTo or IsAutoAssigned.
+ */
+export function setSecurityRole(
+  xml: string,
+  roleId: string,
+  role: SecurityRoleEdit,
+): string {
+  const pattern = roleElementPattern(roleId)
+  const match = pattern.exec(xml)
+  if (!match) {
+    throw new Error(`Could not find security role ${roleId} in the XML.`)
+  }
+
+  const index = match.index
+  const lineStart = xml.lastIndexOf('\n', index - 1) + 1
+  const leading = xml.slice(lineStart, index)
+  const indent = /^[ \t]*$/.test(leading) ? leading : ''
+  const element = match[0]
+  const opening = /^<Role\b[^>]*?>/i.exec(element)?.[0] ?? '<Role>'
+  const selfClosing = /\/\s*>$/.test(opening)
+  let content = selfClosing
+    ? ''
+    : element.slice(opening.length, element.lastIndexOf('</Role>'))
+  const childIndent = childIndentFor(content, indent)
+  const customizable = `<IsCustomizable>${role.isCustomizable ? '1' : '0'}</IsCustomizable>`
+
+  const customizablePaired = /<IsCustomizable\b[^>]*>[\s\S]*?<\/IsCustomizable>/i
+  const customizableSelfClosing = /<IsCustomizable\b[^>]*\/>/i
+  if (customizablePaired.test(content)) {
+    content = content.replace(customizablePaired, customizable)
+  } else if (customizableSelfClosing.test(content)) {
+    content = content.replace(customizableSelfClosing, customizable)
+  } else {
+    const privilegesMatch = /([ \t]*)<RolePrivileges\b/i.exec(content)
+    if (privilegesMatch) {
+      const insertAt = privilegesMatch.index
+      content = `${content.slice(0, insertAt)}${childIndent}${customizable}\n${content.slice(insertAt)}`
+    } else {
+      const trimmed = content.replace(/[ \t\r\n]*$/, '')
+      content = `${trimmed}\n${childIndent}${customizable}\n${indent}`
+    }
+  }
+
+  const privilegesPattern = /([ \t]*)<RolePrivileges\b[^>]*(?:\/>|>[\s\S]*?<\/RolePrivileges>)/i
+  const privilegesMatch = privilegesPattern.exec(content)
+  if (privilegesMatch) {
+    content = content.replace(
+      privilegesPattern,
+      renderPrivileges(role.privileges, privilegesMatch[1]),
+    )
+  } else {
+    const trimmed = content.replace(/[ \t\r\n]*$/, '')
+    content = `${trimmed}\n${renderPrivileges(role.privileges, childIndent)}\n${indent}`
+  }
+
+  const openingOut = setTagAttribute(
+    selfClosing ? opening.replace(/\/\s*>$/, '>') : opening,
+    'name',
+    role.name.trim(),
+  )
+  const updated = `${openingOut}${content}${selfClosing ? `\n${indent}</Role>` : '</Role>'}`
+  return `${xml.slice(0, index)}${updated}${xml.slice(index + element.length)}`
+}
+
+export function addSecurityRole(
+  xml: string,
+  role: SecurityRoleAddition,
+): string {
+  if (roleElementPattern(role.id).test(xml)) {
+    throw new Error(`A security role with id ${role.id} already exists in the XML.`)
+  }
+  const inline = renderRole(role, '    ')
+  const selfClosingContainer = /<Roles\b([^>]*?)\/>/i
+  if (selfClosingContainer.test(xml)) {
+    return xml.replace(
+      selfClosingContainer,
+      (_match, attributes: string) =>
+        `<Roles${attributes.trim() ? ` ${attributes.trim()}` : ''}>\n${inline}\n  </Roles>`,
+    )
+  }
+  const container = /<Roles\b[^>]*>[\s\S]*?<\/Roles>/i
+  if (container.test(xml)) {
+    return xml.replace(container, (match) =>
+      match.replace(/[ \t]*<\/Roles>/i, `\n${inline}\n  </Roles>`),
+    )
+  }
+  if (/<\/ImportExportXml>/i.test(xml)) {
+    return xml.replace(
+      /<\/ImportExportXml>/i,
+      `  <Roles>\n${inline}\n  </Roles>\n</ImportExportXml>`,
+    )
+  }
+  throw new Error('Could not find the ImportExportXml root to add the security role.')
+}
+
+export function removeSecurityRole(xml: string, roleId: string): string {
+  if (!xml) return xml
+  let result = xml.replace(roleBlockPattern(roleId), '')
+  result = result.replace(/<Roles\b([^>]*)>\s*<\/Roles>/i, '<Roles$1 />')
+  return result
+}
+
+/**
+ * Adds a root component to solution.xml, preserving an existing RootComponents
+ * container. Existing components with the same type and id/schema name are not
+ * duplicated.
+ */
+export function addRootComponent(
+  xml: string,
+  component: Pick<RootComponent, 'type' | 'id' | 'schemaName' | 'behavior'>,
+): string {
+  const id = component.id ? normalizeGuid(component.id) : ''
+  const schemaName = component.schemaName?.trim() ?? ''
+  const existing = new RegExp(
+    `<RootComponent\\b(?=[^>]*\\btype\\s*=\\s*["']${component.type}["'])` +
+      (id
+        ? `(?=[^>]*\\bid\\s*=\\s*["']\\{?${escapeRegExp(id)}\\}?["'])`
+        : schemaName
+          ? `(?=[^>]*\\bschemaName\\s*=\\s*["']${escapeRegExp(schemaName)}["'])`
+          : '(?=)') +
+      '[^>]*\\/?>',
+    'i',
+  )
+  if (existing.test(xml)) return xml
+
+  const attributes = [
+    `type="${component.type}"`,
+    id ? `id="${formatGuid(id)}"` : '',
+    schemaName && !id ? `schemaName="${escapeXml(schemaName)}"` : '',
+    `behavior="${component.behavior ?? '0'}"`,
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const line = `    <RootComponent ${attributes} />`
+  const selfClosingContainer = /<RootComponents\b([^>]*?)\/>/i
+  if (selfClosingContainer.test(xml)) {
+    return xml.replace(
+      selfClosingContainer,
+      (_match, attrs: string) =>
+        `<RootComponents${attrs.trim() ? ` ${attrs.trim()}` : ''}>\n${line}\n  </RootComponents>`,
+    )
+  }
+  const container = /<RootComponents\b[^>]*>[\s\S]*?<\/RootComponents>/i
+  if (container.test(xml)) {
+    return xml.replace(container, (match) =>
+      match.replace(/[ \t]*<\/RootComponents>/i, `\n${line}\n  </RootComponents>`),
+    )
+  }
+  if (/<\/SolutionManifest>/i.test(xml)) {
+    return xml.replace(
+      /<\/SolutionManifest>/i,
+      `  <RootComponents>\n${line}\n  </RootComponents>\n  </SolutionManifest>`,
+    )
+  }
+  throw new Error('Could not find the SolutionManifest to add the root component.')
 }
 
 export function isValidVersion(version: string): boolean {

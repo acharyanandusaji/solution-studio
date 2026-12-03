@@ -14,6 +14,7 @@ import {
   Package,
   RotateCcw,
   Settings2,
+  Shield,
   ShieldCheck,
   TriangleAlert,
   Variable,
@@ -34,6 +35,7 @@ const NAV: Array<{
   { id: 'solution', label: 'Solution', icon: <Settings2 size={18} />, group: 'Workspace' },
   { id: 'environment', label: 'Environment variables', icon: <Variable size={18} />, group: 'Workspace' },
   { id: 'connections', label: 'Connection references', icon: <Cable size={18} />, group: 'Workspace' },
+  { id: 'roles', label: 'Security roles', icon: <Shield size={18} />, group: 'Workspace' },
   { id: 'dependencies', label: 'Dependencies', icon: <Link2Off size={18} />, group: 'Workspace' },
   { id: 'deployment', label: 'Deployment settings', icon: <FileJson size={18} />, group: 'Package' },
   { id: 'files', label: 'ZIP explorer', icon: <FolderArchive size={18} />, group: 'Package' },
@@ -64,6 +66,7 @@ export function Sidebar({
   const counts: Partial<Record<TabId, number>> = {
     environment: pkg.environmentVariables.length,
     connections: pkg.connectionReferences.length,
+    roles: pkg.securityRoles.length,
     dependencies: pkg.solution.missingDependencies.length,
     files: pkg.files.length,
   }

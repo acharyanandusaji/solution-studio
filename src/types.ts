@@ -63,6 +63,37 @@ export interface ConnectionReference {
   description?: string
 }
 
+export type PrivilegeLevel = 'Basic' | 'Local' | 'Deep' | 'Global'
+
+export interface SecurityRolePrivilege {
+  /** Dataverse privilege name, for example prvReadcon_inspection */
+  name: string
+  level: PrivilegeLevel
+}
+
+export interface SecurityRole {
+  /** Normalized GUID without braces */
+  id: string
+  name: string
+  isCustomizable: boolean
+  privileges: SecurityRolePrivilege[]
+  /** ZIP path when the role is stored in a Roles/*.xml sidecar file */
+  filePath?: string
+  /** True when the role was read from a Roles/*.xml sidecar file */
+  sidecar?: boolean
+}
+
+/** Editable state for one role, keyed by role id in SolutionEdits. */
+export interface SecurityRoleEdit {
+  name: string
+  isCustomizable: boolean
+  privileges: SecurityRolePrivilege[]
+}
+
+export interface SecurityRoleAddition extends SecurityRoleEdit {
+  id: string
+}
+
 export interface SolutionInfo {
   uniqueName: string
   displayName: string
@@ -102,6 +133,7 @@ export interface SolutionPackage {
   /** schema name -> ZIP path of its environmentvariablevalues.json, when exported separately */
   environmentVariableValuePaths: Record<string, string>
   connectionReferences: ConnectionReference[]
+  securityRoles: SecurityRole[]
   files: ZipFileInfo[]
   loadedAt: string
   hasWebResources: boolean
@@ -119,6 +151,12 @@ export interface SolutionEdits {
   connectionConnectorIds?: Record<string, string>
   /** merged logical name -> logical name of the reference that survives in the rebuilt ZIP */
   connectionMerges?: Record<string, string>
+  /** role id -> full replacement edit for an existing role */
+  roleEdits?: Record<string, SecurityRoleEdit>
+  /** New roles to add to the solution */
+  roleAdditions?: SecurityRoleAddition[]
+  /** Existing role ids to remove from the solution */
+  roleRemovals?: string[]
   solutionXmlOverride?: string
   customizationsXmlOverride?: string
 }
@@ -191,6 +229,7 @@ export type TabId =
   | 'solution'
   | 'environment'
   | 'connections'
+  | 'roles'
   | 'dependencies'
   | 'deployment'
   | 'files'
